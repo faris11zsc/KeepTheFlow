@@ -113,5 +113,17 @@
     "assignmentId": "disjointed_letters_lesson",
     "dateAdded": "2026-11-07",
     "color": "#c5a44e"
+  },
+  {
+    "id": "two-consecutive-unvoweled-letters",
+    "title": "Two Consecutive Unvoweled Letters",
+    "titleAr": "التقاء الساكنين",
+    "rule": "Two Consecutive Unvoweled Letters (Tanween + Hamzat al-Wasl)",
+    "syllables": "All",
+    "instances": 114,
+    "path": "lessons/two-consecutive-unvoweled-letters/",
+    "assignmentId": "elteqa_sakenayn_tanween_lesson",
+    "dateAdded": "2026-12-15",
+    "color": "#c5a44e"
   }
 ]
