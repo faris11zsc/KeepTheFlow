@@ -683,6 +683,49 @@
             var akIndex = akMatch ? akMatch.index : -1;
             var questionsRaw = akIndex > -1 ? raw.substring(0, akIndex) : raw;
             var answerKeyRaw = akIndex > -1 ? raw.substring(akIndex + akMatch[0].length) : '';
+
+            // Fallback: detect a headless answer key block at the bottom (no "Answer Key" heading)
+            // e.g. right after the last question's options:
+            //   1. C - Verified: Quran 29:14...
+            //   2. B - Verified: Quran 29:14...
+            if (!answerKeyRaw.trim()) {
+                var allLines = raw.split('\n');
+                var headlessLineRe = /^\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:Q(?:uestion)?\s*)?(\d+)\s*[\.\)\]:\-]+\s*(?:\*{1,2})?\s*(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?(?:\*{1,2})?(?:\s*[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]\s*.*|\s*)$/i;
+                var optLineRe = /^\s*(?:[-*•]\s*)?\(?[A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647][\.\)\]]\s+/;
+                var seenOptionsBefore = false;
+                var headlessStartLine = -1;
+                for (var li = 0; li < allLines.length; li++) {
+                    var ln = allLines[li];
+                    if (optLineRe.test(ln)) {
+                        seenOptionsBefore = true;
+                        continue;
+                    }
+                    if (!seenOptionsBefore) continue;
+                    var hm = ln.match(headlessLineRe);
+                    if (hm && parseInt(hm[1], 10) === 1) {
+                        // Verify at least one more consecutive answer-key line follows (skipping blanks)
+                        var consecutive = 1;
+                        for (var lj = li + 1; lj < allLines.length; lj++) {
+                            if (!allLines[lj].trim()) continue;
+                            if (headlessLineRe.test(allLines[lj])) {
+                                consecutive++;
+                                if (consecutive >= 2) break;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (consecutive >= 2) {
+                            headlessStartLine = li;
+                            break;
+                        }
+                    }
+                }
+                if (headlessStartLine > -1) {
+                    questionsRaw = allLines.slice(0, headlessStartLine).join('\n');
+                    answerKeyRaw = allLines.slice(headlessStartLine).join('\n');
+                }
+            }
+
             // Strip bold/italic markdown markers around answer letters BEFORE parsing
             // e.g. "1. **C**: rationale" → "1. C: rationale"
             answerKeyRaw = answerKeyRaw.replace(/\*\*?([A-Ea-e])\*\*?/g, '$1').replace(/_{1,2}([A-Ea-e])_{1,2}/g, '$1');
@@ -691,63 +734,63 @@
             var akList = [];
 
             if (answerKeyRaw.trim()) {
-                // Check if the answer key has multiple answers per line or comma/space separated
-                // e.g. "1. B, 2. D, 3. A" or "1:B 2:D 3:A"
-                var multiPattern = /(?:Q(?:uestion)?\s*)?(\d+)\s*[\.\)\]:\-]+\s*(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?(?:\s*[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]\s*([^\d\n]+?)(?=(?:Q(?:uestion)?\s*)?\d+\s*[\.\)\]:\-]|\n|$))?/gi;
-                var mm;
-                var foundMulti = 0;
-                while ((mm = multiPattern.exec(answerKeyRaw)) !== null) {
-                    var qNum = parseInt(mm[1], 10);
-                    var letter = mm[2].toUpperCase();
-                    var rationale = (mm[3] || '').trim();
-                    rationale = rationale.replace(/^[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,\s]+/, '').trim();
-                    rationale = rationale.replace(/^(?:explanation|rationale|source|because)\s*[:\-]\s*/i, '').trim();
-                    var idx = letterToIdx(letter);
-                    if (idx >= 0) {
-                        var item = { qNum: qNum, letter: letter, index: idx, rationale: rationale };
-                        akMapByNum[qNum] = item;
-                        akList.push(item);
-                        foundMulti++;
-                    }
-                }
+                // First try line-by-line parsing so full rationales containing numbers (e.g. "Quran 29:14") are preserved intact
+                var akLines = answerKeyRaw.split('\n');
+                var parsedLineCount = 0;
+                for (var i = 0; i < akLines.length; i++) {
+                    var line = akLines[i].trim();
+                    if (!line) continue;
+                    var clean = line.replace(/[*_#]+/g, '').replace(/^[-+•]\s+/, '').trim();
+                    if (!clean) continue;
 
-                // If multi-pattern didn't capture, process line-by-line
-                if (foundMulti === 0) {
-                    var akLines = answerKeyRaw.split('\n');
-                    for (var i = 0; i < akLines.length; i++) {
-                        var line = akLines[i].trim();
-                        if (!line) continue;
-                        var clean = line.replace(/[*_#]+/g, '').replace(/^[-+•]\s+/, '').trim();
-                        if (!clean) continue;
-
-                        // Pattern A: Numbered line: "1. B — rationale", "Q1: B", "1: B", "1) B", "1. Answer: B"
-                        var numMatch = clean.match(/^(?:Q(?:uestion)?\s*)?(\d+)\s*[\.\)\]:\-]*\s*(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?\s*[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]*\s*(.*)$/i);
-                        if (numMatch) {
-                            var qNum = parseInt(numMatch[1], 10);
-                            var letter = numMatch[2].toUpperCase();
-                            var rationale = (numMatch[3] || '').replace(/^[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,\s]+/, '').trim();
-                            rationale = rationale.replace(/^(?:explanation|rationale|source|because)\s*[:\-]\s*/i, '').trim();
-                            var idx = letterToIdx(letter);
-                            if (idx >= 0) {
-                                var item = { qNum: qNum, letter: letter, index: idx, rationale: rationale };
-                                akMapByNum[qNum] = item;
-                                akList.push(item);
-                                continue;
+                    // Check if a single line contains multiple compact answers like "1. B, 2. D, 3. A"
+                    var compactHits = clean.match(/(?:Q(?:uestion)?\s*)?\d+\s*[\.\)\]:\-]+\s*[\(\[]?[A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647][\)\]]?(?=\s*[,;|\s]|$)/gi);
+                    if (compactHits && compactHits.length >= 2) {
+                        var multiLineRe = /(?:Q(?:uestion)?\s*)?(\d+)\s*[\.\)\]:\-]+\s*[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?/gi;
+                        var mm;
+                        while ((mm = multiLineRe.exec(clean)) !== null) {
+                            var mqNum = parseInt(mm[1], 10);
+                            var mLetter = mm[2].toUpperCase();
+                            var mIdx = letterToIdx(mLetter);
+                            if (mIdx >= 0) {
+                                var mItem = { qNum: mqNum, letter: mLetter, index: mIdx, rationale: '' };
+                                akMapByNum[mqNum] = mItem;
+                                akList.push(mItem);
+                                parsedLineCount++;
                             }
                         }
+                        continue;
+                    }
 
-                        // Pattern B: Unnumbered line: "B — rationale", "(B) rationale", "Answer: B", "B"
-                        var letterMatch = clean.match(/^(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?\s*[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]*\s*(.*)$/i);
-                        if (letterMatch && letterMatch[1]) {
-                            var letter = letterMatch[1].toUpperCase();
-                            var rationale = (letterMatch[2] || '').replace(/^[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,\s]+/, '').trim();
-                            rationale = rationale.replace(/^(?:explanation|rationale|source|because)\s*[:\-]\s*/i, '').trim();
-                            if (!rationale && clean.length > 3) continue;
-                            var idx = letterToIdx(letter);
-                            if (idx >= 0) {
-                                var item = { qNum: null, letter: letter, index: idx, rationale: rationale };
-                                akList.push(item);
-                            }
+                    // Pattern A: Numbered line: "1. B — rationale", "Q1: B", "1: B", "1) B", "1. C - Verified: Quran 29:14"
+                    var numMatch = clean.match(/^(?:Q(?:uestion)?\s*)?(\d+)\s*[\.\)\]:\-]+\s*(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?\s*(?:[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]+\s*(.*)|)$/i);
+                    if (numMatch) {
+                        var qNum = parseInt(numMatch[1], 10);
+                        var letter = numMatch[2].toUpperCase();
+                        var rationale = (numMatch[3] || '').replace(/^[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,\s]+/, '').trim();
+                        rationale = rationale.replace(/^(?:explanation|rationale|source|because)\s*[:\-]\s*/i, '').trim();
+                        var idx = letterToIdx(letter);
+                        if (idx >= 0) {
+                            var item = { qNum: qNum, letter: letter, index: idx, rationale: rationale };
+                            akMapByNum[qNum] = item;
+                            akList.push(item);
+                            parsedLineCount++;
+                            continue;
+                        }
+                    }
+
+                    // Pattern B: Unnumbered line: "B — rationale", "(B) rationale", "Answer: B", "B"
+                    var letterMatch = clean.match(/^(?:(?:answer|correct(?:\s*answer)?|option)\s*[:\-]?\s*)?[\(\[]?([A-Ea-e\u0623\u0627\u0628\u062c\u062f\u0647])[\)\]]?\s*[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,]*\s*(.*)$/i);
+                    if (letterMatch && letterMatch[1]) {
+                        var letter = letterMatch[1].toUpperCase();
+                        var rationale = (letterMatch[2] || '').replace(/^[\u2014\u2013\u2012\u2015\u00AD\u2010\u2011\-:;\.,\s]+/, '').trim();
+                        rationale = rationale.replace(/^(?:explanation|rationale|source|because)\s*[:\-]\s*/i, '').trim();
+                        if (!rationale && clean.length > 3) continue;
+                        var idx = letterToIdx(letter);
+                        if (idx >= 0) {
+                            var item = { qNum: null, letter: letter, index: idx, rationale: rationale };
+                            akList.push(item);
+                            parsedLineCount++;
                         }
                     }
                 }
@@ -789,7 +832,7 @@
                     block = block.substring(0, trailingTierMatch.index).trim();
                 }
 
-                if (b >= 3) {
+                if (b >= 1) {
                     var prevText = qBlocks[b - 1] || '';
                     var tm = prevText.match(/(?:^|\n)\s*(?:#{1,6}\s*)?[\*_]*\s*(?:Tier\s*\d+|Tier\s+\d+\s*[—\-–]|Part\s*\d+|Section\s*\d+)\s*[—\-–:]?\s*(.*?)(?:[\*_]*\s*(?:\n|$))/i);
                     if (tm) currentTier = tm[0].trim().replace(/^#+\s*/, '').replace(/[*_]+/g, '');
